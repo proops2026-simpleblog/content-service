@@ -16,5 +16,6 @@ describe('GET /health', () => {
     expect(Number.isInteger(res.body.uptimeSeconds)).toBe(true);
     expect(res.body.uptimeSeconds).toBeGreaterThanOrEqual(0);
     expect(new Date(res.body.timestamp).toISOString()).toBe(res.body.timestamp);
+    expect(res.body.release).toBe('capstone-1');
   });
 });
