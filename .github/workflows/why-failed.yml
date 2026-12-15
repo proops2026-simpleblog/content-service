@@ -1,0 +1,70 @@
+# Day 36 — fleet agent B trigger. Comment "/why-failed" on a PR -> find the PR's latest FAILED run ->
+# POST {repo, pr_number, run_id} to the agent fleet (agent-ops/fleet.py /ci-failed) -> the agent's diagnosis
+# comes back as a PR comment (posted by fleet.py, not by this workflow).
+#
+# Secrets: FLEET_URL (current ngrok URL, printed by scripts/agent-lab.sh up), WEBHOOK_TOKEN (same Bearer
+# token Grafana uses). This job never checks out PR code: it only reads run metadata.
+name: Agent B — /why-failed
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  actions: read          # list runs
+  pull-requests: write   # read the PR head + post the "offline / nothing failed" fallback comment
+  issues: write
+
+concurrency:
+  group: why-failed-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  notify-fleet:
+    # PR comments only, and only from people with write access: the comment wakes an LLM on Trung's laptop
+    if: >-
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/why-failed') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.issue.number }}
+    steps:
+      # Day 37: order = failed run on the PR head commit → GREEN run on the head commit (drill P1: "green because
+      # the test gate was skipped" — agent B judges if that SHA is dangerous) → any failed run on the branch (Day 36).
+      - name: Find the run to triage
+        id: run
+        run: |
+          set -euo pipefail
+          read -r branch head < <(gh pr view "$PR" -R "$REPO" --json headRefName,headRefOid --jq '"\(.headRefName) \(.headRefOid)"')
+          latest() { gh run list -R "$REPO" --branch "$branch" --limit 1 "$@" --json databaseId --jq '.[0].databaseId // empty'; }
+          run_id="$(latest --commit "$head" --status failure)"
+          [ -n "$run_id" ] || run_id="$(latest --commit "$head" --status success)"
+          [ -n "$run_id" ] || run_id="$(latest --status failure)"
+          echo "branch=$branch head=$head run_id=${run_id:-none}"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: No completed run -> say so
+        if: steps.run.outputs.run_id == ''
+        run: |
+          gh pr comment "$PR" -R "$REPO" --body "🤖 /why-failed: no failed run on this PR's branch and no green run on its head commit (CI still running?)."
+
+      - name: Wake agent B
+        if: steps.run.outputs.run_id != ''
+        env:
+          FLEET_URL: ${{ secrets.FLEET_URL }}
+          WEBHOOK_TOKEN: ${{ secrets.WEBHOOK_TOKEN }}
+          RUN_ID: ${{ steps.run.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          [ -n "$FLEET_URL" ] && [ -n "$WEBHOOK_TOKEN" ] || { echo "::error::FLEET_URL / WEBHOOK_TOKEN secret not set"; exit 1; }
+          body="$(jq -nc --arg r "$REPO" --argjson p "$PR" --argjson id "$RUN_ID" '{repo:$r, pr_number:$p, run_id:$id}')"
+          if ! curl -fsS --max-time 20 -X POST "${FLEET_URL%/}/ci-failed" \
+                 -H 'Content-Type: application/json' -H "Authorization: Bearer $WEBHOOK_TOKEN" -d "$body"; then
+            gh pr comment "$PR" -R "$REPO" --body "🤖 /why-failed: the agent fleet is offline (lab down). Run: ${{ github.server_url }}/$REPO/actions/runs/$RUN_ID"
+            exit 1
+          fi
+          echo "agent B accepted run $RUN_ID — the diagnosis arrives as a PR comment in ~1–5 min"
