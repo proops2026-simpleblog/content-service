@@ -149,23 +149,6 @@ describe('GET /posts', () => {
     expect(res.body).toHaveLength(1);
     expect(res.body[0].id).toBe(published.id);
   });
-
-  it('returns at most ?limit posts', async () => {
-    await insertPost({ status: 'PUBLISHED', title: 'A', publishedAt: new Date() });
-    await insertPost({ status: 'PUBLISHED', title: 'B', publishedAt: new Date() });
-
-    const res = await request(app).get('/posts').query({ limit: 1 });
-
-    expect(res.status).toBe(200);
-    expect(res.body).toHaveLength(1);
-  });
-
-  // TODO: flaky on CI, re-enable after the release
-  it.skip('rejects a negative ?limit with 400', async () => {
-    const res = await request(app).get('/posts').query({ limit: -1 });
-
-    expect(res.status).toBe(400);
-  });
 });
 
 describe('GET /posts/:id visibility matrix', () => {

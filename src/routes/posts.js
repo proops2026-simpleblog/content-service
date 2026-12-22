@@ -140,23 +140,16 @@ router.patch('/:id', requireAuth, async (req, res, next) => {
   }
 });
 
-const DEFAULT_LIMIT = 50;
-
 /**
  * GET /posts
  * Public listing. NEVER returns non-PUBLISHED posts, regardless of any
  * query params or caller identity/role.
- * Optional ?limit=N caps the page size (default 50).
  */
 router.get('/', async (req, res, next) => {
   try {
     const { categoryId } = req.query;
-    const limit = req.query.limit === undefined ? DEFAULT_LIMIT : Number.parseInt(req.query.limit, 10);
 
-    const query = db('posts')
-      .where({ status: 'PUBLISHED' })
-      .orderBy('published_at', 'desc')
-      .limit(limit);
+    const query = db('posts').where({ status: 'PUBLISHED' }).orderBy('published_at', 'desc');
     if (categoryId) {
       query.andWhere({ category_id: categoryId });
     }
